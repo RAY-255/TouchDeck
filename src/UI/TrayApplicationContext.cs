@@ -12,8 +12,6 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly IAppLogger _logger;
     private readonly NotificationService _notifications;
     private readonly ContextMenuStrip _menu;
-    private ToolStripMenuItem? _toggleItem;
-    private ToolStripMenuItem? _profilesItem;
 
     public TrayApplicationContext(
         ConfigService configService,
@@ -32,10 +30,12 @@ public sealed class TrayApplicationContext : ApplicationContext
         _notifications.AttachMenu(_menu);
 
         BuildMenu();
-        UpdateState();
 
-        _modeController.DeckModeChanged += (_, _) => UpdateState();
-        _profileService.ProfileChanged += (_, _) => BuildMenu();
+        _profileService.ProfileChanged += (_, _) =>
+        {
+            UpdateProfileChecks();
+            UpdateTooltip();
+        };
     }
 
     public event EventHandler? ReloadRequested;
@@ -44,64 +44,83 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         _menu.Items.Clear();
 
-        _toggleItem = new ToolStripMenuItem("Toggle Deck Mode", null, (_, _) => _modeController.ToggleDeckMode());
-        _profilesItem = new ToolStripMenuItem("Profiles");
+        // ── Status label (non-clickable) ──────────────────────────────────────
+        var statusLabel = new ToolStripMenuItem("TrackDeck — always active")
+        {
+            Enabled = false
+        };
+        _menu.Items.Add(statusLabel);
+        _menu.Items.Add(new ToolStripSeparator());
 
+        // ── Profile navigation ────────────────────────────────────────────────
+        var prevItem = new ToolStripMenuItem("← Previous Profile", null,
+            (_, _) => _profileService.CycleProfile(-1));
+        var nextItem = new ToolStripMenuItem("Next Profile →", null,
+            (_, _) => _profileService.CycleProfile(1));
+        _menu.Items.Add(prevItem);
+        _menu.Items.Add(nextItem);
+        _menu.Items.Add(new ToolStripSeparator());
+
+        // ── Profiles submenu (direct switch) ─────────────────────────────────
+        var profilesItem = new ToolStripMenuItem("Profiles");
         foreach (var profile in _profileService.Profiles)
         {
             var item = new ToolStripMenuItem(profile.Name, null, (_, _) =>
             {
                 _profileService.TrySwitchProfile(profile.Name);
-                UpdateState();
             });
-
-            _profilesItem.DropDownItems.Add(item);
+            profilesItem.DropDownItems.Add(item);
         }
 
-        var openConfig = new ToolStripMenuItem("Open Config", null, (_, _) => OpenConfig());
-        var reloadConfig = new ToolStripMenuItem("Reload Config", null, (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty));
-        var exitItem = new ToolStripMenuItem("Exit", null, (_, _) => ExitThread());
-
-        _menu.Items.Add(_toggleItem);
-        _menu.Items.Add(_profilesItem);
+        _menu.Items.Add(profilesItem);
         _menu.Items.Add(new ToolStripSeparator());
-        _menu.Items.Add(openConfig);
-        _menu.Items.Add(reloadConfig);
-        _menu.Items.Add(new ToolStripSeparator());
-        _menu.Items.Add(exitItem);
 
-        UpdateState();
+        // ── Config ────────────────────────────────────────────────────────────
+        _menu.Items.Add(new ToolStripMenuItem("Open Config", null, (_, _) => OpenConfig()));
+        _menu.Items.Add(new ToolStripMenuItem("Reload Config", null,
+            (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty)));
+        _menu.Items.Add(new ToolStripSeparator());
+
+        // ── Exit ──────────────────────────────────────────────────────────────
+        _menu.Items.Add(new ToolStripMenuItem("Exit", null, (_, _) => ExitThread()));
+
+        UpdateProfileChecks();
+        UpdateTooltip();
     }
 
-    private void UpdateState()
+    private void UpdateProfileChecks()
     {
-        if (_toggleItem is not null)
+        foreach (var topItem in _menu.Items.OfType<ToolStripMenuItem>())
         {
-            _toggleItem.Checked = _modeController.DeckModeEnabled;
-        }
-
-        if (_profilesItem is not null)
-        {
-            foreach (ToolStripMenuItem item in _profilesItem.DropDownItems)
+            if (topItem.Text != "Profiles")
             {
-                item.Checked = string.Equals(item.Text, _profileService.ActiveProfile.Name, StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            foreach (ToolStripMenuItem item in topItem.DropDownItems)
+            {
+                item.Checked = string.Equals(
+                    item.Text,
+                    _profileService.ActiveProfile.Name,
+                    StringComparison.OrdinalIgnoreCase);
             }
         }
+    }
 
-        _notifications.SetTooltip($"TrackDeck: {(_modeController.DeckModeEnabled ? "Deck" : "Normal")} / {_profileService.ActiveProfile.Name}");
+    private void UpdateTooltip()
+    {
+        _notifications.SetTooltip($"TrackDeck — {_profileService.ActiveProfile.Name}");
     }
 
     private void OpenConfig()
     {
         try
         {
-            var startInfo = new System.Diagnostics.ProcessStartInfo
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = _configService.ConfigPath,
                 UseShellExecute = true
-            };
-
-            System.Diagnostics.Process.Start(startInfo);
+            });
         }
         catch (Exception ex)
         {
@@ -112,7 +131,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        _modeController.DisableDeckMode();
+        _modeController.Stop();
         _menu.Dispose();
         _notifications.Dispose();
         base.ExitThreadCore();

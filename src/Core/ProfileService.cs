@@ -47,12 +47,40 @@ public sealed class ProfileService
         }
 
         _activeProfile = profile;
-        _logger.Event("profile", "switched", new
-        {
-            profile = profile.Name
-        });
+        _logger.Event("profile", "switched", new { profile = profile.Name });
         ProfileChanged?.Invoke(this, EventArgs.Empty);
         return true;
+    }
+
+    /// <summary>
+    /// Cycles through profiles in the given direction (+1 = next, -1 = previous).
+    /// Wraps around at both ends.
+    /// </summary>
+    public void CycleProfile(int direction = 1)
+    {
+        if (_config.Profiles.Count <= 1)
+        {
+            return;
+        }
+
+        var idx = _config.Profiles.FindIndex(p =>
+            string.Equals(p.Name, _activeProfile.Name, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0)
+        {
+            idx = 0;
+        }
+
+        var next = ((_config.Profiles.Count + idx + direction) % _config.Profiles.Count);
+        var target = _config.Profiles[next];
+
+        _activeProfile = target;
+        _logger.Event("profile", "cycled", new
+        {
+            from = _config.Profiles[idx].Name,
+            to = target.Name,
+            direction
+        });
+        ProfileChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public ZoneActionConfig? GetZoneAction(int zoneId)

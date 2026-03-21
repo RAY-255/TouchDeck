@@ -31,13 +31,21 @@ public sealed class BehaviorConfig
 
     public double MoveTolerance { get; init; } = 0.04;
 
-    public string ModeToggleHotkey { get; init; } = "Ctrl+Alt+Space";
-
-    public CursorLockMode CursorLockMode { get; init; } = CursorLockMode.Lock;
+    /// <summary>Global hotkey to cycle to the next profile. Set null to disable.</summary>
+    public string? ProfileCycleHotkey { get; init; } = "Ctrl+Tab";
 
     public bool OverlayEnabled { get; init; } = true;
 
     public TouchTriggerMode TouchTriggerMode { get; init; } = TouchTriggerMode.Tap;
+
+    /// <summary>Enable 2-finger horizontal swipe to cycle profiles.</summary>
+    public bool SwipeToSwitchProfile { get; init; } = true;
+
+    /// <summary>Minimum normalised X-axis travel (0..1) for a swipe to be recognised.</summary>
+    public double SwipeMinDistance { get; init; } = 0.25;
+
+    /// <summary>Maximum duration in ms for a swipe gesture.</summary>
+    public int SwipeMaxMs { get; init; } = 700;
 
     public bool DebugEnabled { get; init; } = true;
 
@@ -64,13 +72,6 @@ public sealed class ZoneActionConfig
     public ActionType ActionType { get; init; }
 
     public string Payload { get; init; } = string.Empty;
-}
-
-public enum CursorLockMode
-{
-    Off,
-    Lock,
-    Aggressive
 }
 
 public enum TouchTriggerMode

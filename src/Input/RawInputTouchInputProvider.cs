@@ -7,32 +7,51 @@ namespace TrackDeck.Input;
 
 public sealed class RawInputTouchInputProvider : ITouchInputProvider
 {
+    // WM messages
     private const int WmInput = 0x00FF;
     private const int WmInputDeviceChange = 0x00FE;
+
+    // GetRawInputData command
     private const uint RidInput = 0x10000003;
+
+    // GetRawInputDeviceInfo command
     private const uint RidiDeviceName = 0x20000007;
+    private const uint RidiDeviceInfo = 0x2000000B;
+
+    // Device types
     private const int RimTypeMouse = 0;
     private const int RimTypeHid = 2;
+
+    // HID usage pages / usages
     private const ushort HidUsagePageDigitizer = 0x0D;
     private const ushort HidUsageTouchPad = 0x05;
     private const ushort HidUsageTouchScreen = 0x04;
-    private const ushort GenericUsagePage = 0x01;
-    private const ushort GenericUsageMouse = 0x02;
+
+    // Registration flags
     private const uint RidevInputSink = 0x00000100;
     private const uint RidevDevNotify = 0x00002000;
-    private const ushort RiMouseLeftButtonDown = 0x0001;
-    private const ushort RiMouseLeftButtonUp = 0x0002;
+
+    /// <summary>
+    /// RIDEV_NOLEGACY: prevents the device from generating legacy HID / mouse messages.
+    /// With this flag the trackpad reports arrive ONLY as WM_INPUT — the system cursor
+    /// is never moved by the device.
+    /// </summary>
+    private const uint RidevNoLegacy = 0x00000030;
 
     private readonly IAppLogger _logger;
     private readonly RawInputWindow _window;
+
     private AppConfig _config = new();
     private bool _running;
+
+    // Touch state
     private bool _touchActive;
     private double _lastX = 0.5;
     private double _lastY = 0.5;
-    private bool _mouseAwaitingUp;
-    private double _mouseDownX;
-    private double _mouseDownY;
+    private int _lastContactCount;
+
+    // Device targeting – set during Start(), used to filter WM_INPUT events
+    private IntPtr _targetDeviceHandle = IntPtr.Zero;
 
     public RawInputTouchInputProvider(IAppLogger logger)
     {
@@ -64,16 +83,19 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
 
         _window.EnsureHandleCreated();
         RegisterRawDevices(_window.Handle);
-        var matched = EnumerateAndMatchDevices();
-        if (!matched)
+
+        _targetDeviceHandle = DiscoverTargetDevice();
+        if (_targetDeviceHandle == IntPtr.Zero && (_config.Device.VendorId.HasValue || _config.Device.ProductId.HasValue))
         {
-            throw new InvalidOperationException("RawInput device match failed.");
+            throw new InvalidOperationException(
+                $"Trackpad VID={_config.Device.VendorId:X4} PID={_config.Device.ProductId:X4} not found.");
         }
 
         _running = true;
         _logger.Event("input.raw", "started", new
         {
-            hwnd = _window.Handle.ToInt64()
+            hwnd = _window.Handle.ToInt64(),
+            targetDevice = _targetDeviceHandle.ToInt64()
         });
     }
 
@@ -95,6 +117,10 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
         _window.Destroy();
     }
 
+    // -------------------------------------------------------------------------
+    // WM_INPUT processing
+    // -------------------------------------------------------------------------
+
     private void HandleInputMessage(IntPtr hRawInput)
     {
         var headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
@@ -114,15 +140,16 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
             }
 
             var header = Marshal.PtrToStructure<RAWINPUTHEADER>(buffer);
-            if (header.dwType == RimTypeHid)
+
+            // Filter: only process events from the target device (when one is pinned).
+            if (_targetDeviceHandle != IntPtr.Zero && header.hDevice != _targetDeviceHandle)
             {
-                HandleHidInput(buffer, header);
                 return;
             }
 
-            if (header.dwType == RimTypeMouse)
+            if (header.dwType == RimTypeHid)
             {
-                HandleMouseInput(buffer, header);
+                HandleHidInput(buffer, header);
             }
         }
         finally
@@ -133,12 +160,23 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
 
     private void HandleDeviceChangeMessage(IntPtr wParam, IntPtr lParam)
     {
+        const int GidevArrival = 1;
         _logger.Event("input.raw", "device-change", new
         {
             wParam = wParam.ToInt64(),
             device = lParam.ToInt64()
         }, level: "DEBUG");
+
+        // If our target device was unplugged, re-discover on next arrival.
+        if (wParam.ToInt32() == GidevArrival && _targetDeviceHandle == IntPtr.Zero)
+        {
+            _targetDeviceHandle = DiscoverTargetDevice();
+        }
     }
+
+    // -------------------------------------------------------------------------
+    // HID report parsing
+    // -------------------------------------------------------------------------
 
     private void HandleHidInput(IntPtr rawInputBuffer, RAWINPUTHEADER header)
     {
@@ -177,101 +215,24 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
             return;
         }
 
-        EmitTouchFrame(
-            source: "raw-hid",
-            x: x,
-            y: y,
-            contactCount: contactCount,
-            parser: parser);
+        EmitTouchFrame("raw-hid", x, y, contactCount, parser);
     }
 
-    private void HandleMouseInput(IntPtr rawInputBuffer, RAWINPUTHEADER header)
-    {
-        var mousePtr = rawInputBuffer + Marshal.SizeOf<RAWINPUTHEADER>();
-        var rawMouse = Marshal.PtrToStructure<RAWMOUSE>(mousePtr);
-        var buttonFlags = rawMouse.usButtonFlags;
-        if ((buttonFlags & (RiMouseLeftButtonDown | RiMouseLeftButtonUp)) == 0)
-        {
-            return;
-        }
-
-        var isDown = (buttonFlags & RiMouseLeftButtonDown) != 0;
-        var isUp = (buttonFlags & RiMouseLeftButtonUp) != 0;
-        var (x, y) = ReadCursorAsNormalized();
-        _lastX = x;
-        _lastY = y;
-
-        _logger.Event("input.raw", "mouse-button-frame", new
-        {
-            device = header.hDevice.ToInt64(),
-            isDown,
-            isUp,
-            x,
-            y
-        }, level: "DEBUG");
-
-        if (isDown)
-        {
-            _mouseAwaitingUp = true;
-            _mouseDownX = x;
-            _mouseDownY = y;
-            FrameReceived?.Invoke(this, new TouchFrame(
-                DateTimeOffset.Now,
-                IsTouchDown: true,
-                IsTouchUp: false,
-                ContactCount: 1,
-                Contacts: [new TouchPointData(1, x, y)]));
-
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(60).ConfigureAwait(false);
-                if (!_running || !_mouseAwaitingUp)
-                {
-                    return;
-                }
-
-                _mouseAwaitingUp = false;
-                _logger.Event("input.raw", "mouse-button-frame", new
-                {
-                    device = header.hDevice.ToInt64(),
-                    isDown = false,
-                    isUp = true,
-                    synthetic = true,
-                    reasonCode = "SYNTHETIC_TOUCH_UP",
-                    x = _mouseDownX,
-                    y = _mouseDownY
-                }, level: "DEBUG");
-
-                FrameReceived?.Invoke(this, new TouchFrame(
-                    DateTimeOffset.Now,
-                    IsTouchDown: false,
-                    IsTouchUp: true,
-                    ContactCount: 1,
-                    Contacts: [new TouchPointData(1, _mouseDownX, _mouseDownY)]));
-            });
-        }
-
-        if (isUp && _mouseAwaitingUp)
-        {
-            _mouseAwaitingUp = false;
-            FrameReceived?.Invoke(this, new TouchFrame(
-                DateTimeOffset.Now,
-                IsTouchDown: false,
-                IsTouchUp: true,
-                ContactCount: 1,
-                Contacts: [new TouchPointData(1, _lastX, _lastY)]));
-        }
-    }
+    // -------------------------------------------------------------------------
+    // Frame emission
+    // -------------------------------------------------------------------------
 
     private void EmitTouchFrame(string source, double x, double y, int contactCount, string parser)
     {
         var isDown = contactCount > 0 && !_touchActive;
         var isUp = contactCount == 0 && _touchActive;
+
         if (contactCount > 0)
         {
             _touchActive = true;
             _lastX = x;
             _lastY = y;
+            _lastContactCount = contactCount;
         }
 
         if (isUp)
@@ -281,18 +242,30 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
             y = _lastY;
         }
 
-        _logger.Event("input.raw", "touch-frame", new
-        {
-            source,
-            parser,
-            isDown,
-            isUp,
-            contactCount,
-            x,
-            y
-        }, level: "DEBUG");
+        // Emit contact count preserved at lift time so gesture engine knows if it
+        // was a single-finger or multi-finger gesture.
+        var emitContactCount = isUp ? _lastContactCount : contactCount;
 
-        if (!isDown && !isUp)
+        // Emit for: first touch, lift, or any multi-contact move frame
+        // (multi-contact moves are needed for swipe tracking in GestureEngine).
+        var isMultiMove = !isDown && !isUp && contactCount >= 2 && _touchActive;
+
+        if (_config.Behavior.LogRawInput || _config.Behavior.DebugEnabled)
+        {
+            _logger.Event("input.raw", "touch-frame", new
+            {
+                source,
+                parser,
+                isDown,
+                isUp,
+                isMultiMove,
+                contactCount,
+                x,
+                y
+            }, level: "DEBUG");
+        }
+
+        if (!isDown && !isUp && !isMultiMove)
         {
             return;
         }
@@ -301,17 +274,23 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
             DateTimeOffset.Now,
             IsTouchDown: isDown,
             IsTouchUp: isUp,
-            ContactCount: Math.Max(contactCount, isUp ? 1 : 0),
+            ContactCount: emitContactCount,
             Contacts: [new TouchPointData(1, x, y)]));
     }
 
-    private bool TryParseGenericTouch(byte[] rawData, out double x, out double y, out int contactCount, out string parser)
+    // -------------------------------------------------------------------------
+    // Generic HID report parser (heuristic)
+    // -------------------------------------------------------------------------
+
+    private bool TryParseGenericTouch(byte[] rawData, out double x, out double y,
+        out int contactCount, out string parser)
     {
         x = 0;
         y = 0;
         contactCount = 0;
         parser = "none";
 
+        // Heuristic A: optional report-ID byte, then two u16 coords + optional contact byte
         if (rawData.Length >= 6)
         {
             var offset = rawData[0] <= 0x0F ? 1 : 0;
@@ -327,6 +306,7 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
             }
         }
 
+        // Heuristic B: three u8 bytes: x, y, contact-flag
         if (rawData.Length >= 4)
         {
             x = rawData[0] / 255d;
@@ -339,72 +319,40 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
         return false;
     }
 
-    private (double x, double y) ReadCursorAsNormalized()
-    {
-        var position = Cursor.Position;
-        var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-        var x = Math.Clamp((double)(position.X - bounds.Left) / bounds.Width, 0, 1);
-        var y = Math.Clamp((double)(position.Y - bounds.Top) / bounds.Height, 0, 1);
-        return (x, y);
-    }
+    // -------------------------------------------------------------------------
+    // Device discovery
+    // -------------------------------------------------------------------------
 
-    private void RegisterRawDevices(IntPtr hwnd)
-    {
-        var devices = new[]
-        {
-            new RAWINPUTDEVICE
-            {
-                usUsagePage = HidUsagePageDigitizer,
-                usUsage = HidUsageTouchPad,
-                dwFlags = RidevInputSink | RidevDevNotify,
-                hwndTarget = hwnd
-            },
-            new RAWINPUTDEVICE
-            {
-                usUsagePage = HidUsagePageDigitizer,
-                usUsage = HidUsageTouchScreen,
-                dwFlags = RidevInputSink | RidevDevNotify,
-                hwndTarget = hwnd
-            },
-            new RAWINPUTDEVICE
-            {
-                usUsagePage = GenericUsagePage,
-                usUsage = GenericUsageMouse,
-                dwFlags = RidevInputSink | RidevDevNotify,
-                hwndTarget = hwnd
-            }
-        };
-
-        if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>()))
-        {
-            throw new InvalidOperationException($"RegisterRawInputDevices failed: {Marshal.GetLastWin32Error()}");
-        }
-    }
-
-    private bool EnumerateAndMatchDevices()
+    /// <summary>
+    /// Enumerates all Raw Input devices. Returns the handle of the target device:
+    /// – If VID+PID are configured, returns that specific device's handle.
+    /// – If no VID+PID, returns the first HID touchpad found (usage page 0x0D).
+    /// Logs all touchpad candidates to help the user configure VID/PID.
+    /// </summary>
+    private IntPtr DiscoverTargetDevice()
     {
         uint deviceCount = 0;
         var listSize = (uint)Marshal.SizeOf<RAWINPUTDEVICELIST>();
         _ = GetRawInputDeviceList(null, ref deviceCount, listSize);
         if (deviceCount == 0)
         {
-            _logger.Event("input.raw", "device-list-empty", new { reasonCode = "DEVICE_NOT_ACTIVE" }, level: "WARN");
-            return false;
+            _logger.Event("input.raw", "device-list-empty", new { reasonCode = "NO_DEVICES" }, level: "WARN");
+            return IntPtr.Zero;
         }
 
         var deviceList = new RAWINPUTDEVICELIST[deviceCount];
         if (GetRawInputDeviceList(deviceList, ref deviceCount, listSize) == uint.MaxValue)
         {
-            throw new InvalidOperationException($"GetRawInputDeviceList failed: {Marshal.GetLastWin32Error()}");
+            _logger.Warn($"GetRawInputDeviceList failed: {Marshal.GetLastWin32Error()}");
+            return IntPtr.Zero;
         }
 
         var hasVidPidFilter = _config.Device.VendorId.HasValue && _config.Device.ProductId.HasValue;
-        var expectedVid = _config.Device.VendorId;
-        var expectedPid = _config.Device.ProductId;
-        var matchedAny = !hasVidPidFilter;
+        IntPtr firstTouchpad = IntPtr.Zero;
+
         foreach (var device in deviceList)
         {
-            if (device.dwType != RimTypeHid && device.dwType != RimTypeMouse)
+            if (device.dwType != RimTypeHid)
             {
                 continue;
             }
@@ -412,45 +360,103 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
             var name = GetDeviceName(device.hDevice);
             var vid = ParseHexComponent(name, "VID_");
             var pid = ParseHexComponent(name, "PID_");
-            var matched = !hasVidPidFilter ||
-                          (vid.HasValue && pid.HasValue && expectedVid == vid && expectedPid == pid);
+
+            // Try to read the HID usage page from device info
+            var (usagePage, usage) = GetDeviceUsage(device.hDevice);
+            var isTouchpad = usagePage == HidUsagePageDigitizer &&
+                             (usage == HidUsageTouchPad || usage == HidUsageTouchScreen);
 
             _logger.Event("input.raw", "device-enumerated", new
             {
                 handle = device.hDevice.ToInt64(),
-                type = device.dwType,
                 name,
-                vid,
-                pid,
-                matched
-            }, level: "DEBUG");
+                vid = vid.HasValue ? $"0x{vid:X4}" : null,
+                pid = pid.HasValue ? $"0x{pid:X4}" : null,
+                usagePage = $"0x{usagePage:X2}",
+                usage = $"0x{usage:X2}",
+                isTouchpad
+            });
 
-            if (matched)
+            if (isTouchpad)
             {
-                matchedAny = true;
+                if (hasVidPidFilter)
+                {
+                    if (vid == _config.Device.VendorId && pid == _config.Device.ProductId)
+                    {
+                        _logger.Event("input.raw", "device-matched", new
+                        {
+                            handle = device.hDevice.ToInt64(),
+                            name,
+                            vid = $"0x{vid:X4}",
+                            pid = $"0x{pid:X4}"
+                        });
+                        return device.hDevice;
+                    }
+                }
+                else if (firstTouchpad == IntPtr.Zero)
+                {
+                    firstTouchpad = device.hDevice;
+                }
             }
         }
 
-        if (!matchedAny)
+        if (!hasVidPidFilter && firstTouchpad != IntPtr.Zero)
         {
-            _logger.Event("input.raw", "device-match-failed", new
+            _logger.Event("input.raw", "device-auto-selected", new
             {
-                reasonCode = "DEVICE_NOT_ACTIVE",
-                _config.Device.VendorId,
-                _config.Device.ProductId
-            }, level: "WARN");
-        }
-        else
-        {
-            _logger.Event("input.raw", "device-match-ok", new
-            {
-                _config.Device.VendorId,
-                _config.Device.ProductId
+                handle = firstTouchpad.ToInt64(),
+                hint = "Set device.vendorId + device.productId in appsettings.json for exact matching."
             });
+            return firstTouchpad;
         }
 
-        return matchedAny;
+        _logger.Event("input.raw", "device-not-found", new
+        {
+            reasonCode = hasVidPidFilter ? "VID_PID_NOT_FOUND" : "NO_TOUCHPAD_FOUND",
+            _config.Device.VendorId,
+            _config.Device.ProductId
+        }, level: "WARN");
+
+        return IntPtr.Zero;
     }
+
+    // -------------------------------------------------------------------------
+    // Raw Input device registration
+    // -------------------------------------------------------------------------
+
+    private void RegisterRawDevices(IntPtr hwnd)
+    {
+        // Register HID touchpad and touchscreen with RIDEV_NOLEGACY so Windows
+        // never moves the system cursor from trackpad input — all data arrives
+        // exclusively through WM_INPUT.
+        var devices = new[]
+        {
+            new RAWINPUTDEVICE
+            {
+                usUsagePage = HidUsagePageDigitizer,
+                usUsage = HidUsageTouchPad,
+                dwFlags = RidevNoLegacy | RidevInputSink | RidevDevNotify,
+                hwndTarget = hwnd
+            },
+            new RAWINPUTDEVICE
+            {
+                usUsagePage = HidUsagePageDigitizer,
+                usUsage = HidUsageTouchScreen,
+                dwFlags = RidevNoLegacy | RidevInputSink | RidevDevNotify,
+                hwndTarget = hwnd
+            }
+        };
+
+        if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>()))
+        {
+            throw new InvalidOperationException(
+                $"RegisterRawInputDevices failed: {Marshal.GetLastWin32Error()}");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
 
     private static int? ParseHexComponent(string text, string marker)
     {
@@ -461,12 +467,9 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
         }
 
         var hex = text.Substring(index + marker.Length, 4);
-        if (!int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var value))
-        {
-            return null;
-        }
-
-        return value;
+        return int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var value)
+            ? value
+            : null;
     }
 
     private static string GetDeviceName(IntPtr deviceHandle)
@@ -481,12 +484,9 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
         var buffer = Marshal.AllocHGlobal((int)size * sizeof(char));
         try
         {
-            if (GetRawInputDeviceInfo(deviceHandle, RidiDeviceName, buffer, ref size) <= 0)
-            {
-                return "<unknown>";
-            }
-
-            return Marshal.PtrToStringUni(buffer) ?? "<unknown>";
+            return GetRawInputDeviceInfo(deviceHandle, RidiDeviceName, buffer, ref size) <= 0
+                ? "<unknown>"
+                : Marshal.PtrToStringUni(buffer) ?? "<unknown>";
         }
         finally
         {
@@ -494,14 +494,46 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
         }
     }
 
+    private static (ushort usagePage, ushort usage) GetDeviceUsage(IntPtr deviceHandle)
+    {
+        uint size = (uint)Marshal.SizeOf<RID_DEVICE_INFO>();
+        var buffer = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            // Write cbSize into the first DWORD of the structure as required by the API.
+            Marshal.WriteInt32(buffer, (int)size);
+            if (GetRawInputDeviceInfo(deviceHandle, RidiDeviceInfo, buffer, ref size) <= 0)
+            {
+                return (0, 0);
+            }
+
+            var info = Marshal.PtrToStructure<RID_DEVICE_INFO>(buffer);
+            if (info.dwType != RimTypeHid)
+            {
+                return (0, 0);
+            }
+
+            return (info.hid.usUsagePage, info.hid.usUsage);
+        }
+        catch
+        {
+            return (0, 0);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Message-only window
+    // -------------------------------------------------------------------------
+
     private sealed class RawInputWindow : NativeWindow
     {
         private readonly RawInputTouchInputProvider _owner;
 
-        public RawInputWindow(RawInputTouchInputProvider owner)
-        {
-            _owner = owner;
-        }
+        public RawInputWindow(RawInputTouchInputProvider owner) => _owner = owner;
 
         public void EnsureHandleCreated()
         {
@@ -510,12 +542,11 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
                 return;
             }
 
-            var createParams = new CreateParams
+            CreateHandle(new CreateParams
             {
                 Caption = "TrackDeckRawInputSink",
                 Parent = (IntPtr)(-3)
-            };
-            CreateHandle(createParams);
+            });
         }
 
         public void Destroy()
@@ -528,18 +559,23 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WmInput)
+            switch (m.Msg)
             {
-                _owner.HandleInputMessage(m.LParam);
-            }
-            else if (m.Msg == WmInputDeviceChange)
-            {
-                _owner.HandleDeviceChangeMessage(m.WParam, m.LParam);
+                case WmInput:
+                    _owner.HandleInputMessage(m.LParam);
+                    break;
+                case WmInputDeviceChange:
+                    _owner.HandleDeviceChangeMessage(m.WParam, m.LParam);
+                    break;
             }
 
             base.WndProc(ref m);
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Win32 structures
+    // -------------------------------------------------------------------------
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RAWINPUTDEVICE
@@ -575,17 +611,37 @@ public sealed class RawInputTouchInputProvider : ITouchInputProvider
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct RAWMOUSE
+    private struct RID_DEVICE_INFO_HID
     {
-        public ushort usFlags;
-        public uint ulButtons;
-        public uint ulRawButtons;
-        public int lLastX;
-        public int lLastY;
-        public uint ulExtraInformation;
-
-        public ushort usButtonFlags => (ushort)(ulButtons & 0xFFFF);
+        public uint dwVendorId;
+        public uint dwProductId;
+        public uint dwVersionNumber;
+        public ushort usUsagePage;
+        public ushort usUsage;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RID_DEVICE_INFO
+    {
+        public uint cbSize;
+        public uint dwType;
+
+        // Union: for HID devices we only use the hid field.
+        // Pad to the size of the largest union member (RAWMOUSE is 28 bytes on 64-bit).
+        private uint _reserved0;
+        private uint _reserved1;
+        private uint _reserved2;
+        private uint _reserved3;
+        private uint _reserved4;
+        private uint _reserved5;
+        private uint _reserved6;
+
+        public RID_DEVICE_INFO_HID hid;
+    }
+
+    // -------------------------------------------------------------------------
+    // P/Invoke
+    // -------------------------------------------------------------------------
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterRawInputDevices(

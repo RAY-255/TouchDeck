@@ -25,20 +25,19 @@ internal static class Program
         logger.SetDebugEnabled(config.Behavior.DebugEnabled);
 
         using var notificationService = new NotificationService();
-        using var cursorLockService = new CursorLockService(logger);
         using var hotkeyService = new GlobalHotkeyService();
         using var overlayForm = new OverlayForm();
         using var inputProvider = new AdaptiveTouchInputProvider(
             new RawInputTouchInputProvider(logger),
             new SimulatedTouchInputProvider(logger),
             logger);
+
         var profileService = new ProfileService(config, logger);
-        var actionEngine = new ActionEngine(profileService, logger, notificationService);
+        var actionEngine = new ActionEngine(profileService, logger, notificationService, overlayForm);
         var gestureEngine = new GestureEngine(profileService, actionEngine, logger);
         var modeController = new ModeController(
             profileService,
             gestureEngine,
-            cursorLockService,
             overlayForm,
             inputProvider,
             logger,
@@ -50,8 +49,24 @@ internal static class Program
         };
 
         modeController.ApplyConfig(config);
-        hotkeyService.Register(config.Behavior.ModeToggleHotkey);
-        hotkeyService.HotkeyPressed += (_, _) => modeController.ToggleDeckMode();
+
+        // Profile cycle hotkey (Ctrl+Tab by default, configurable)
+        int? cycleHotkeyId = null;
+        if (!string.IsNullOrWhiteSpace(config.Behavior.ProfileCycleHotkey))
+        {
+            try
+            {
+                cycleHotkeyId = hotkeyService.Register(
+                    config.Behavior.ProfileCycleHotkey,
+                    () => profileService.CycleProfile(1));
+            }
+            catch (Exception ex)
+            {
+                logger.Warn($"Could not register profile cycle hotkey '{config.Behavior.ProfileCycleHotkey}': {ex.Message}");
+                notificationService.ShowError("TrackDeck", $"Hotkey '{config.Behavior.ProfileCycleHotkey}' unavailable.");
+            }
+        }
+
         logger.Event("startup", "session-start", new
         {
             logger.SessionId,
@@ -59,7 +74,8 @@ internal static class Program
             logPath,
             config.Behavior.InputProviderMode,
             config.Behavior.DebugEnabled,
-            config.Behavior.LogRawInput
+            config.Behavior.ProfileCycleHotkey,
+            config.Behavior.SwipeToSwitchProfile
         });
 
         var context = new TrayApplicationContext(
@@ -77,6 +93,7 @@ internal static class Program
                 profileService.ApplyConfig(reloaded);
                 modeController.ApplyConfig(reloaded);
                 logger.SetDebugEnabled(reloaded.Behavior.DebugEnabled);
+
                 if (!string.IsNullOrWhiteSpace(reloaded.Behavior.LogFilePath) &&
                     !Path.GetFullPath(ResolveLogPath(appDirectory, reloaded.Behavior.LogFilePath))
                         .Equals(Path.GetFullPath(logPath), StringComparison.OrdinalIgnoreCase))
@@ -84,13 +101,33 @@ internal static class Program
                     logger.Warn("Config.behavior.logFilePath changed. Restart required to apply new path.");
                 }
 
-                hotkeyService.Register(reloaded.Behavior.ModeToggleHotkey);
+                // Update profile cycle hotkey
+                if (cycleHotkeyId.HasValue)
+                {
+                    hotkeyService.Unregister(cycleHotkeyId.Value);
+                    cycleHotkeyId = null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(reloaded.Behavior.ProfileCycleHotkey))
+                {
+                    try
+                    {
+                        cycleHotkeyId = hotkeyService.Register(
+                            reloaded.Behavior.ProfileCycleHotkey,
+                            () => profileService.CycleProfile(1));
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Warn($"Could not register hotkey '{reloaded.Behavior.ProfileCycleHotkey}': {ex.Message}");
+                    }
+                }
+
                 notificationService.ShowInfo("TrackDeck", "Config reloaded.");
                 logger.Event("config", "reloaded", new
                 {
                     reloaded.Behavior.InputProviderMode,
                     reloaded.Behavior.DebugEnabled,
-                    reloaded.Behavior.LogRawInput
+                    reloaded.Behavior.ProfileCycleHotkey
                 });
             }
             catch (Exception ex)
@@ -99,6 +136,9 @@ internal static class Program
                 notificationService.ShowError("TrackDeck", $"Config reload failed: {ex.Message}");
             }
         };
+
+        // Start the deck immediately — it runs for the lifetime of the app.
+        modeController.Start();
 
         Application.Run(context);
     }
@@ -137,9 +177,6 @@ internal static class Program
     {
         PropertyNameCaseInsensitive = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters =
-        {
-            new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)
-        }
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 }

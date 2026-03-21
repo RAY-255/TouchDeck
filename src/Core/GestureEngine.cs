@@ -9,7 +9,14 @@ public sealed class GestureEngine
     private readonly ActionEngine _actionEngine;
     private readonly IAppLogger _logger;
 
+    // Single-finger tap state
     private TouchFrame? _pendingFrame;
+
+    // Multi-finger swipe state
+    private bool _inSwipe;
+    private TouchPointData _swipeStart;
+    private TouchPointData _swipeLast;
+    private DateTimeOffset _swipeStartTime;
 
     public GestureEngine(ProfileService profileService, ActionEngine actionEngine, IAppLogger logger)
     {
@@ -18,11 +25,16 @@ public sealed class GestureEngine
         _logger = logger;
     }
 
-    public void Reset() => _pendingFrame = null;
+    public void Reset()
+    {
+        _pendingFrame = null;
+        _inSwipe = false;
+    }
 
     public void ProcessFrame(TouchFrame frame)
     {
         var behavior = _profileService.Config.Behavior;
+
         _logger.Event("gesture", "frame-received", new
         {
             frame.IsTouchDown,
@@ -31,6 +43,108 @@ public sealed class GestureEngine
             contacts = frame.Contacts.Select(c => new { c.ContactId, c.X, c.Y }).ToArray()
         }, level: "DEBUG");
 
+        // ── Multi-finger swipe path ────────────────────────────────────────────
+        if (frame.ContactCount >= 2 || (_inSwipe && frame.IsTouchUp))
+        {
+            HandleSwipeFrame(frame, behavior);
+            return;
+        }
+
+        // Transition out of swipe without a lift (dropped to 1 finger)
+        if (_inSwipe)
+        {
+            _inSwipe = false;
+            _pendingFrame = null;
+            _logger.Event("gesture", "swipe-cancelled", new
+            {
+                reasonCode = "DROPPED_TO_SINGLE"
+            }, level: "DEBUG");
+            return;
+        }
+
+        // ── Single-finger tap path ─────────────────────────────────────────────
+        HandleTapFrame(frame, behavior);
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // Swipe detection
+    // ──────────────────────────────────────────────────────────────────────────
+
+    private void HandleSwipeFrame(TouchFrame frame, BehaviorConfig behavior)
+    {
+        if (!_inSwipe && !frame.IsTouchUp)
+        {
+            // Start of multi-finger gesture
+            _inSwipe = true;
+            _pendingFrame = null; // cancel any pending tap
+            _swipeStart = frame.Contacts.Count > 0 ? frame.Contacts[0] : default;
+            _swipeLast = _swipeStart;
+            _swipeStartTime = frame.Timestamp;
+
+            _logger.Event("gesture", "swipe-started", new
+            {
+                frame.ContactCount,
+                _swipeStart.X,
+                _swipeStart.Y
+            }, level: "DEBUG");
+            return;
+        }
+
+        if (frame.IsTouchUp)
+        {
+            if (_inSwipe && behavior.SwipeToSwitchProfile)
+            {
+                var dx = _swipeLast.X - _swipeStart.X;
+                var dy = _swipeLast.Y - _swipeStart.Y;
+                var elapsed = (frame.Timestamp - _swipeStartTime).TotalMilliseconds;
+
+                var isHorizontal = Math.Abs(dx) >= behavior.SwipeMinDistance
+                                   && Math.Abs(dy) < Math.Abs(dx) * 0.75;
+                var inTime = elapsed <= behavior.SwipeMaxMs;
+
+                if (isHorizontal && inTime)
+                {
+                    var direction = dx > 0 ? 1 : -1;
+                    _logger.Event("gesture", "swipe-accepted", new
+                    {
+                        dx,
+                        dy,
+                        elapsedMs = elapsed,
+                        direction = dx > 0 ? "right→next" : "left→prev"
+                    });
+                    _profileService.CycleProfile(direction);
+                }
+                else
+                {
+                    _logger.Event("gesture", "swipe-rejected", new
+                    {
+                        reasonCode = !isHorizontal ? "NOT_HORIZONTAL" : "TOO_SLOW",
+                        dx,
+                        dy,
+                        elapsedMs = elapsed,
+                        behavior.SwipeMinDistance,
+                        behavior.SwipeMaxMs
+                    }, level: "DEBUG");
+                }
+            }
+
+            _inSwipe = false;
+            return;
+        }
+
+        // Move frame — update last known position
+        if (frame.Contacts.Count > 0)
+        {
+            _swipeLast = frame.Contacts[0];
+        }
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // Tap detection
+    // ──────────────────────────────────────────────────────────────────────────
+
+    private void HandleTapFrame(TouchFrame frame, BehaviorConfig behavior)
+    {
         if (frame.ContactCount != 1 || frame.Contacts.Count == 0)
         {
             if (frame.ContactCount > 1)
@@ -45,7 +159,6 @@ public sealed class GestureEngine
             if (frame.IsTouchUp)
             {
                 _pendingFrame = null;
-                _logger.Event("gesture", "pending-cleared", new { reasonCode = "TOUCH_UP_WITH_INVALID_CONTACTS" }, level: "DEBUG");
             }
 
             return;
@@ -60,15 +173,6 @@ public sealed class GestureEngine
 
         if (frame.IsTouchDown)
         {
-            if (_pendingFrame is not null && behavior.TouchTriggerMode == TouchTriggerMode.Tap)
-            {
-                _logger.Event("gesture", "tap-rejected", new
-                {
-                    reasonCode = "NO_TOUCH_UP",
-                    previousDownAt = _pendingFrame.Value.Timestamp
-                }, level: "DEBUG");
-            }
-
             _pendingFrame = frame;
             _logger.Event("gesture", "pending-captured", new
             {
@@ -121,6 +225,10 @@ public sealed class GestureEngine
         }
     }
 
+    // ──────────────────────────────────────────────────────────────────────────
+    // Zone resolution + action dispatch
+    // ──────────────────────────────────────────────────────────────────────────
+
     public int ResolveZoneId(double x, double y)
     {
         var grid = _profileService.Config.Grid;
@@ -135,6 +243,7 @@ public sealed class GestureEngine
         var col = Math.Clamp((int)(point.X * grid.Cols), 0, grid.Cols - 1);
         var row = Math.Clamp((int)(point.Y * grid.Rows), 0, grid.Rows - 1);
         var zoneId = row * grid.Cols + col;
+
         _logger.Event("gesture", "zone-resolved", new
         {
             reason,
@@ -146,6 +255,7 @@ public sealed class GestureEngine
             grid.Rows,
             grid.Cols
         });
+
         _actionEngine.ExecuteZone(zoneId);
     }
 }

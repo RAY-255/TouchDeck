@@ -5,22 +5,27 @@ using TrackDeck.UI;
 
 namespace TrackDeck.Core;
 
+/// <summary>
+/// Orchestrates the always-on deck: starts the input provider at launch,
+/// routes touch frames through the gesture engine, and keeps the overlay in sync.
+/// The trackpad never affects the system cursor — that is enforced at the Raw Input
+/// registration level (RIDEV_NOLEGACY) rather than here.
+/// </summary>
 public sealed class ModeController
 {
     private readonly ProfileService _profileService;
     private readonly GestureEngine _gestureEngine;
-    private readonly CursorLockService _cursorLockService;
     private readonly OverlayForm _overlayForm;
     private readonly ITouchInputProvider _inputProvider;
     private readonly IAppLogger _logger;
     private readonly NotificationService _notifications;
 
     private AppConfig _config = new();
+    private bool _started;
 
     public ModeController(
         ProfileService profileService,
         GestureEngine gestureEngine,
-        CursorLockService cursorLockService,
         OverlayForm overlayForm,
         ITouchInputProvider inputProvider,
         IAppLogger logger,
@@ -28,29 +33,12 @@ public sealed class ModeController
     {
         _profileService = profileService;
         _gestureEngine = gestureEngine;
-        _cursorLockService = cursorLockService;
         _overlayForm = overlayForm;
         _inputProvider = inputProvider;
         _logger = logger;
         _notifications = notifications;
 
-        _inputProvider.FrameReceived += (_, frame) =>
-        {
-            if (DeckModeEnabled)
-            {
-                _gestureEngine.ProcessFrame(frame);
-            }
-            else
-            {
-                _logger.Event("mode", "frame-skipped", new
-                {
-                    reasonCode = "DECK_MODE_OFF",
-                    frame.ContactCount,
-                    frame.IsTouchDown,
-                    frame.IsTouchUp
-                }, level: "DEBUG");
-            }
-        };
+        _inputProvider.FrameReceived += (_, frame) => _gestureEngine.ProcessFrame(frame);
 
         _profileService.ProfileChanged += (_, _) =>
         {
@@ -61,85 +49,81 @@ public sealed class ModeController
         };
     }
 
-    public event EventHandler? DeckModeChanged;
-
-    public bool DeckModeEnabled { get; private set; }
-
     public void ApplyConfig(AppConfig config)
     {
         _config = config;
         _inputProvider.ApplyConfig(config);
         _overlayForm.UpdateLayout(_config.Grid.Rows, _config.Grid.Cols, _profileService.ActiveProfile);
+
         _logger.Event("mode", "config-applied", new
         {
-            _config.Behavior.CursorLockMode,
             _config.Behavior.InputProviderMode,
-            _config.Behavior.OverlayEnabled
+            _config.Behavior.OverlayEnabled,
+            _config.Behavior.SwipeToSwitchProfile
         });
 
-        if (DeckModeEnabled)
+        // Re-show overlay if it should be visible and deck is already running.
+        if (_started && _config.Behavior.OverlayEnabled)
         {
-            _cursorLockService.Apply(_config.Behavior.CursorLockMode);
+            _overlayForm.ShowOverlay();
+        }
+        else if (_started && !_config.Behavior.OverlayEnabled)
+        {
+            _overlayForm.HideOverlay();
         }
     }
 
-    public void ToggleDeckMode()
+    /// <summary>
+    /// Starts the input provider and shows the overlay. Called once at app launch.
+    /// </summary>
+    public void Start()
     {
-        if (DeckModeEnabled)
-        {
-            DisableDeckMode();
-        }
-        else
-        {
-            EnableDeckMode();
-        }
-    }
-
-    public void EnableDeckMode()
-    {
-        if (DeckModeEnabled)
+        if (_started)
         {
             return;
         }
 
-        DeckModeEnabled = true;
         _gestureEngine.Reset();
-        _cursorLockService.Apply(_config.Behavior.CursorLockMode);
-        _inputProvider.Start();
+
+        try
+        {
+            _inputProvider.Start();
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("Input provider failed to start.", ex);
+            _notifications.ShowError("TrackDeck", $"Trackpad not found: {ex.Message}");
+            // Continue without input — overlay still shows, user sees the grid.
+        }
 
         if (_config.Behavior.OverlayEnabled)
         {
             _overlayForm.ShowOverlay();
         }
 
-        _logger.Event("mode", "deck-enabled", new
+        _started = true;
+        _logger.Event("mode", "started", new
         {
-            _config.Behavior.CursorLockMode,
             provider = _inputProvider.ProviderName,
             profile = _profileService.ActiveProfile.Name
         });
-        _notifications.ShowInfo("TrackDeck", $"Deck mode enabled ({_profileService.ActiveProfile.Name}).");
-        DeckModeChanged?.Invoke(this, EventArgs.Empty);
+        _notifications.ShowInfo("TrackDeck", $"TrackDeck active — {_profileService.ActiveProfile.Name}");
     }
 
-    public void DisableDeckMode()
+    /// <summary>
+    /// Stops the input provider and hides the overlay. Called on exit.
+    /// </summary>
+    public void Stop()
     {
-        if (!DeckModeEnabled)
+        if (!_started)
         {
             return;
         }
 
-        DeckModeEnabled = false;
+        _started = false;
         _gestureEngine.Reset();
         _inputProvider.Stop();
-        _cursorLockService.Release();
         _overlayForm.HideOverlay();
-        _logger.Event("mode", "deck-disabled", new
-        {
-            provider = _inputProvider.ProviderName,
-            profile = _profileService.ActiveProfile.Name
-        });
-        _notifications.ShowInfo("TrackDeck", "Deck mode disabled.");
-        DeckModeChanged?.Invoke(this, EventArgs.Empty);
+        _logger.Event("mode", "stopped", new { provider = _inputProvider.ProviderName });
     }
 }
