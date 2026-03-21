@@ -7,15 +7,13 @@ TrackDeck is an MVP scaffold for turning an Apple Magic Trackpad into a Stream D
 - Implemented:
   - tray icon with mode toggle, profile switch, config open/reload, exit
   - JSON config loading and validation
+  - JSONL diagnostic logging with session id, module, event, and payload
   - profile-based zone mapping
   - execute, hotkey, text, and profile switch actions
   - cursor lock modes: `off`, `lock`, `aggressive`
   - transparent overlay grid for deck mode
-  - input pipeline abstractions and a simulated input provider for local testing
-- Stubbed for the next milestone:
-  - Raw Input / HID device discovery
-  - Precision Touchpad report parsing
-  - multi-touch gesture detection from real hardware
+  - raw input provider with WM_INPUT sink and device enumeration
+  - adaptive input provider with `raw/simulated/auto` selection and fallback
 
 ## Project layout
 
@@ -34,6 +32,6 @@ TrackDeck is an MVP scaffold for turning an Apple Magic Trackpad into a Stream D
 
 ## Known limitations
 
-- The current `RawInputTouchInputProvider` is an integration stub. Real Magic Trackpad support still depends on parsing the specific HID reports exposed by the installed Windows driver.
+- The generic HID parser is heuristic and may need per-device report parsing updates for specific Magic Trackpad driver variants.
 - `Aggressive` cursor blocking suppresses pointer motion globally while deck mode is enabled. This is intentionally behind a config flag because it may affect real mice if source differentiation is not available.
 - `dotnet` is not installed in the current environment, so this scaffold could not be built or run here yet.

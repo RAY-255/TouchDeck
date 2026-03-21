@@ -76,6 +76,12 @@ public sealed class ConfigService
             throw new InvalidOperationException("Behavior.moveTolerance must be between 0 and 1.");
         }
 
+        if (!string.IsNullOrWhiteSpace(config.Behavior.LogFilePath) &&
+            config.Behavior.LogFilePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+        {
+            throw new InvalidOperationException("Behavior.logFilePath contains invalid characters.");
+        }
+
         if (config.Profiles.Count == 0)
         {
             throw new InvalidOperationException("At least one profile is required.");

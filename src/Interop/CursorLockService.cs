@@ -50,7 +50,11 @@ public sealed class CursorLockService : IDisposable
         };
 
         ClipCursor(ref rect);
-        _logger.Info($"Cursor locked near {_lastPoint.X},{_lastPoint.Y}");
+        _logger.Event("cursor", "locked", new
+        {
+            _lastPoint.X,
+            _lastPoint.Y
+        }, level: "DEBUG");
     }
 
     public void Dispose()

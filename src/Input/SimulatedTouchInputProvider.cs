@@ -1,4 +1,5 @@
 using TrackDeck.Core;
+using TrackDeck.Configuration;
 
 namespace TrackDeck.Input;
 
@@ -16,12 +17,24 @@ public sealed class SimulatedTouchInputProvider : ITouchInputProvider
         _timer.Tick += (_, _) => PumpSimulation();
     }
 
+    public string ProviderName => "simulated";
+
     public event EventHandler<TouchFrame>? FrameReceived;
+
+    public void ApplyConfig(AppConfig config)
+    {
+        _logger.Event("input.simulated", "config-applied", new
+        {
+            mode = config.Behavior.InputProviderMode.ToString(),
+            config.Behavior.DebugEnabled
+        });
+    }
 
     public void Start()
     {
         _running = true;
         _timer.Start();
+        _logger.Event("input.simulated", "started");
     }
 
     public void Stop()
@@ -29,6 +42,7 @@ public sealed class SimulatedTouchInputProvider : ITouchInputProvider
         _running = false;
         _armed = false;
         _timer.Stop();
+        _logger.Event("input.simulated", "stopped");
     }
 
     private void PumpSimulation()
@@ -57,7 +71,11 @@ public sealed class SimulatedTouchInputProvider : ITouchInputProvider
         var y = Math.Clamp((double)(position.Y - bounds.Top) / bounds.Height, 0, 1);
         var now = DateTimeOffset.Now;
 
-        _logger.Info($"Simulated touch at ({x:F3}, {y:F3})");
+        _logger.Event("input.simulated", "touch-generated", new
+        {
+            x,
+            y
+        }, level: "DEBUG");
         FrameReceived?.Invoke(this, new TouchFrame(
             now,
             IsTouchDown: true,
@@ -76,5 +94,6 @@ public sealed class SimulatedTouchInputProvider : ITouchInputProvider
     public void Dispose()
     {
         _timer.Dispose();
+        _logger.Event("input.simulated", "disposed");
     }
 }

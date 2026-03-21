@@ -38,6 +38,14 @@ public sealed class BehaviorConfig
     public bool OverlayEnabled { get; init; } = true;
 
     public TouchTriggerMode TouchTriggerMode { get; init; } = TouchTriggerMode.Tap;
+
+    public bool DebugEnabled { get; init; } = true;
+
+    public bool LogRawInput { get; init; } = true;
+
+    public InputProviderMode InputProviderMode { get; init; } = InputProviderMode.Raw;
+
+    public string? LogFilePath { get; init; }
 }
 
 public sealed class ProfileConfig
@@ -77,4 +85,11 @@ public enum ActionType
     Hotkey,
     Text,
     ProfileSwitch
+}
+
+public enum InputProviderMode
+{
+    Raw,
+    Simulated,
+    Auto
 }

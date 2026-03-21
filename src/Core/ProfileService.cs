@@ -29,6 +29,11 @@ public sealed class ProfileService
         var matching = _config.Profiles.FirstOrDefault(profile =>
             string.Equals(profile.Name, _activeProfile.Name, StringComparison.OrdinalIgnoreCase));
         _activeProfile = matching ?? _config.Profiles[0];
+        _logger.Event("profile", "config-applied", new
+        {
+            active = _activeProfile.Name,
+            total = _config.Profiles.Count
+        });
         ProfileChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -42,7 +47,10 @@ public sealed class ProfileService
         }
 
         _activeProfile = profile;
-        _logger.Info($"Switched profile to {profile.Name}");
+        _logger.Event("profile", "switched", new
+        {
+            profile = profile.Name
+        });
         ProfileChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }

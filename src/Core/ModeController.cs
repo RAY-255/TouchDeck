@@ -40,6 +40,16 @@ public sealed class ModeController
             {
                 _gestureEngine.ProcessFrame(frame);
             }
+            else
+            {
+                _logger.Event("mode", "frame-skipped", new
+                {
+                    reasonCode = "DECK_MODE_OFF",
+                    frame.ContactCount,
+                    frame.IsTouchDown,
+                    frame.IsTouchUp
+                }, level: "DEBUG");
+            }
         };
 
         _profileService.ProfileChanged += (_, _) =>
@@ -58,7 +68,14 @@ public sealed class ModeController
     public void ApplyConfig(AppConfig config)
     {
         _config = config;
+        _inputProvider.ApplyConfig(config);
         _overlayForm.UpdateLayout(_config.Grid.Rows, _config.Grid.Cols, _profileService.ActiveProfile);
+        _logger.Event("mode", "config-applied", new
+        {
+            _config.Behavior.CursorLockMode,
+            _config.Behavior.InputProviderMode,
+            _config.Behavior.OverlayEnabled
+        });
 
         if (DeckModeEnabled)
         {
@@ -95,7 +112,12 @@ public sealed class ModeController
             _overlayForm.ShowOverlay();
         }
 
-        _logger.Info("Deck mode enabled.");
+        _logger.Event("mode", "deck-enabled", new
+        {
+            _config.Behavior.CursorLockMode,
+            provider = _inputProvider.ProviderName,
+            profile = _profileService.ActiveProfile.Name
+        });
         _notifications.ShowInfo("TrackDeck", $"Deck mode enabled ({_profileService.ActiveProfile.Name}).");
         DeckModeChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -112,7 +134,11 @@ public sealed class ModeController
         _inputProvider.Stop();
         _cursorLockService.Release();
         _overlayForm.HideOverlay();
-        _logger.Info("Deck mode disabled.");
+        _logger.Event("mode", "deck-disabled", new
+        {
+            provider = _inputProvider.ProviderName,
+            profile = _profileService.ActiveProfile.Name
+        });
         _notifications.ShowInfo("TrackDeck", "Deck mode disabled.");
         DeckModeChanged?.Invoke(this, EventArgs.Empty);
     }

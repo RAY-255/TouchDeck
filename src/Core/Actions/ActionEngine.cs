@@ -22,16 +22,43 @@ public sealed class ActionEngine
         var zone = _profileService.GetZoneAction(zoneId);
         if (zone is null)
         {
-            _logger.Warn($"No action configured for zone {zoneId}.");
+            _logger.Event("action", "zone-skip", new
+            {
+                reasonCode = "NO_ZONE_ACTION",
+                zoneId,
+                profile = _profileService.ActiveProfile.Name
+            }, level: "WARN");
             return;
         }
+
+        _logger.Event("action", "zone-execute-attempt", new
+        {
+            zoneId,
+            zone.ActionType,
+            zone.Label,
+            zone.Payload
+        });
 
         try
         {
             Execute(zone);
+            _logger.Event("action", "zone-execute-success", new
+            {
+                zoneId,
+                zone.ActionType,
+                zone.Label
+            });
         }
         catch (Exception ex)
         {
+            _logger.Event("action", "zone-execute-failed", new
+            {
+                zoneId,
+                zone.ActionType,
+                zone.Label,
+                reasonCode = "ACTION_EXCEPTION",
+                error = ex.Message
+            }, level: "ERROR");
             _logger.Error($"Failed to execute zone {zoneId}.", ex);
             _notifications.ShowError("TrackDeck", $"Zone {zoneId} failed: {ex.Message}");
         }
@@ -61,7 +88,12 @@ public sealed class ActionEngine
                 throw new ArgumentOutOfRangeException(nameof(action.ActionType), action.ActionType, "Unsupported action type.");
         }
 
-        _logger.Info($"Executed {action.ActionType} action '{action.Label}'");
+        _logger.Event("action", "action-executed", new
+        {
+            action.ActionType,
+            action.Label,
+            action.Payload
+        }, level: "DEBUG");
     }
 
     private static void ExecuteProcess(string payload)

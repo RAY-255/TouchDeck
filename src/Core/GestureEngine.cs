@@ -23,17 +23,29 @@ public sealed class GestureEngine
     public void ProcessFrame(TouchFrame frame)
     {
         var behavior = _profileService.Config.Behavior;
+        _logger.Event("gesture", "frame-received", new
+        {
+            frame.IsTouchDown,
+            frame.IsTouchUp,
+            frame.ContactCount,
+            contacts = frame.Contacts.Select(c => new { c.ContactId, c.X, c.Y }).ToArray()
+        }, level: "DEBUG");
 
         if (frame.ContactCount != 1 || frame.Contacts.Count == 0)
         {
             if (frame.ContactCount > 1)
             {
-                _logger.Info($"Ignoring frame with {frame.ContactCount} contacts.");
+                _logger.Event("gesture", "frame-rejected", new
+                {
+                    reasonCode = "MULTI_CONTACT",
+                    frame.ContactCount
+                }, level: "DEBUG");
             }
 
             if (frame.IsTouchUp)
             {
                 _pendingFrame = null;
+                _logger.Event("gesture", "pending-cleared", new { reasonCode = "TOUCH_UP_WITH_INVALID_CONTACTS" }, level: "DEBUG");
             }
 
             return;
@@ -48,7 +60,22 @@ public sealed class GestureEngine
 
         if (frame.IsTouchDown)
         {
+            if (_pendingFrame is not null && behavior.TouchTriggerMode == TouchTriggerMode.Tap)
+            {
+                _logger.Event("gesture", "tap-rejected", new
+                {
+                    reasonCode = "NO_TOUCH_UP",
+                    previousDownAt = _pendingFrame.Value.Timestamp
+                }, level: "DEBUG");
+            }
+
             _pendingFrame = frame;
+            _logger.Event("gesture", "pending-captured", new
+            {
+                frame.Timestamp,
+                x = frame.Contacts[0].X,
+                y = frame.Contacts[0].Y
+            }, level: "DEBUG");
             return;
         }
 
@@ -61,14 +88,36 @@ public sealed class GestureEngine
 
             if (elapsed <= behavior.TapMaxMs && delta <= behavior.MoveTolerance)
             {
+                _logger.Event("gesture", "tap-accepted", new
+                {
+                    elapsedMs = elapsed,
+                    delta,
+                    behavior.TapMaxMs,
+                    behavior.MoveTolerance
+                }, level: "DEBUG");
                 Trigger(start, "tap");
             }
             else
             {
-                _logger.Info($"Ignoring non-tap gesture. elapsedMs={elapsed:F0}, delta={delta:F4}");
+                _logger.Event("gesture", "tap-rejected", new
+                {
+                    reasonCode = elapsed > behavior.TapMaxMs ? "TAP_TOO_SLOW" : "MOVE_OVER_TOLERANCE",
+                    elapsedMs = elapsed,
+                    delta,
+                    behavior.TapMaxMs,
+                    behavior.MoveTolerance
+                }, level: "DEBUG");
             }
 
             _pendingFrame = null;
+        }
+        else if (frame.IsTouchUp)
+        {
+            _logger.Event("gesture", "tap-rejected", new
+            {
+                reasonCode = "NO_TOUCH_DOWN",
+                frame.Timestamp
+            }, level: "DEBUG");
         }
     }
 
@@ -82,8 +131,21 @@ public sealed class GestureEngine
 
     private void Trigger(TouchPointData point, string reason)
     {
-        var zoneId = ResolveZoneId(point.X, point.Y);
-        _logger.Info($"Triggered zone {zoneId} by {reason} at ({point.X:F3}, {point.Y:F3})");
+        var grid = _profileService.Config.Grid;
+        var col = Math.Clamp((int)(point.X * grid.Cols), 0, grid.Cols - 1);
+        var row = Math.Clamp((int)(point.Y * grid.Rows), 0, grid.Rows - 1);
+        var zoneId = row * grid.Cols + col;
+        _logger.Event("gesture", "zone-resolved", new
+        {
+            reason,
+            point.X,
+            point.Y,
+            row,
+            col,
+            zoneId,
+            grid.Rows,
+            grid.Cols
+        });
         _actionEngine.ExecuteZone(zoneId);
     }
 }
