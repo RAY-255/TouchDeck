@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Diagnostics;
 using TrackDeck.Configuration;
 using TrackDeck.Core;
 using TrackDeck.Core.Actions;
@@ -12,9 +13,11 @@ namespace TrackDeck;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        var openControlPanelOnStart = args.Any(arg =>
+            string.Equals(arg, "--open-control-panel", StringComparison.OrdinalIgnoreCase));
 
         var appDirectory = AppContext.BaseDirectory;
         var bootstrapConfig = BootstrapConfig(appDirectory);
@@ -43,14 +46,52 @@ internal static class Program
             inputProvider,
             logger,
             notificationService);
+        ControlPanelForm? controlPanel = null;
+
+        void ApplyConfig(AppConfig nextConfig)
+        {
+            profileService.ApplyConfig(nextConfig);
+            modeController.ApplyConfig(nextConfig);
+            logger.SetDebugEnabled(nextConfig.Behavior.DebugEnabled);
+            if (!string.IsNullOrWhiteSpace(nextConfig.Behavior.LogFilePath) &&
+                !Path.GetFullPath(ResolveLogPath(appDirectory, nextConfig.Behavior.LogFilePath))
+                    .Equals(Path.GetFullPath(logPath), StringComparison.OrdinalIgnoreCase))
+            {
+                logger.Warn("Config.behavior.logFilePath changed. Restart required to apply new path.");
+            }
+
+            try
+            {
+                hotkeyService.Register(nextConfig.Behavior.ModeToggleHotkey);
+            }
+            catch (Exception ex)
+            {
+                logger.Event("hotkey", "register-failed", new
+                {
+                    reasonCode = "HOTKEY_REGISTER_FAILED",
+                    nextConfig.Behavior.ModeToggleHotkey,
+                    error = ex.Message
+                }, level: "WARN");
+                notificationService.ShowError(
+                    "TrackDeck",
+                    $"Hotkey '{nextConfig.Behavior.ModeToggleHotkey}' is unavailable. App continues without global toggle.");
+            }
+
+            logger.Event("config", "applied", new
+            {
+                nextConfig.Behavior.InputProviderMode,
+                nextConfig.Behavior.DebugEnabled,
+                nextConfig.Behavior.LogRawInput,
+                nextConfig.Device.SelectedDevicePath
+            });
+        }
 
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             logger.Error("Unhandled exception", args.ExceptionObject as Exception);
         };
 
-        modeController.ApplyConfig(config);
-        hotkeyService.Register(config.Behavior.ModeToggleHotkey);
+        ApplyConfig(config);
         hotkeyService.HotkeyPressed += (_, _) => modeController.ToggleDeckMode();
         logger.Event("startup", "session-start", new
         {
@@ -62,36 +103,71 @@ internal static class Program
             config.Behavior.LogRawInput
         });
 
+        void PanicShutdown()
+        {
+            try
+            {
+                var killedTracked = actionEngine.PanicTerminateTrackedProcesses();
+                var currentPid = Process.GetCurrentProcess().Id;
+                var killedSiblings = 0;
+                foreach (var process in Process.GetProcessesByName("TrackDeck"))
+                {
+                    try
+                    {
+                        if (process.Id == currentPid || process.HasExited)
+                        {
+                            continue;
+                        }
+
+                        process.Kill(entireProcessTree: true);
+                        killedSiblings++;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Event("panic", "sibling-kill-failed", new
+                        {
+                            pid = process.Id,
+                            reasonCode = "PROCESS_KILL_FAILED",
+                            error = ex.Message
+                        }, level: "WARN");
+                    }
+                    finally
+                    {
+                        process.Dispose();
+                    }
+                }
+
+                logger.Event("panic", "panic-shutdown-requested", new
+                {
+                    killedTracked,
+                    killedSiblings
+                }, level: "WARN");
+            }
+            catch (Exception ex)
+            {
+                logger.Error("Panic shutdown failed.", ex);
+            }
+
+            Application.Exit();
+            Environment.Exit(0);
+        }
+
         var context = new TrayApplicationContext(
             configService,
             profileService,
             modeController,
             logger,
-            notificationService);
+            notificationService,
+            PanicShutdown);
 
         context.ReloadRequested += (_, _) =>
         {
             try
             {
                 var reloaded = configService.Load();
-                profileService.ApplyConfig(reloaded);
-                modeController.ApplyConfig(reloaded);
-                logger.SetDebugEnabled(reloaded.Behavior.DebugEnabled);
-                if (!string.IsNullOrWhiteSpace(reloaded.Behavior.LogFilePath) &&
-                    !Path.GetFullPath(ResolveLogPath(appDirectory, reloaded.Behavior.LogFilePath))
-                        .Equals(Path.GetFullPath(logPath), StringComparison.OrdinalIgnoreCase))
-                {
-                    logger.Warn("Config.behavior.logFilePath changed. Restart required to apply new path.");
-                }
-
-                hotkeyService.Register(reloaded.Behavior.ModeToggleHotkey);
+                ApplyConfig(reloaded);
                 notificationService.ShowInfo("TrackDeck", "Config reloaded.");
-                logger.Event("config", "reloaded", new
-                {
-                    reloaded.Behavior.InputProviderMode,
-                    reloaded.Behavior.DebugEnabled,
-                    reloaded.Behavior.LogRawInput
-                });
+                logger.Event("config", "reloaded");
             }
             catch (Exception ex)
             {
@@ -99,6 +175,35 @@ internal static class Program
                 notificationService.ShowError("TrackDeck", $"Config reload failed: {ex.Message}");
             }
         };
+
+        void OpenControlPanel()
+        {
+            if (controlPanel is null || controlPanel.IsDisposed)
+            {
+                controlPanel = new ControlPanelForm(
+                    configService,
+                    modeController,
+                    profileService,
+                    inputProvider,
+                    logger,
+                    logPath,
+                    PanicShutdown,
+                    nextConfig =>
+                    {
+                        ApplyConfig(nextConfig);
+                    });
+            }
+
+            controlPanel.Show();
+            controlPanel.BringToFront();
+        }
+
+        context.OpenControlPanelRequested += (_, _) => OpenControlPanel();
+
+        if (openControlPanelOnStart)
+        {
+            OpenControlPanel();
+        }
 
         Application.Run(context);
     }

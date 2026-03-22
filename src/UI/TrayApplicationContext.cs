@@ -11,6 +11,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ModeController _modeController;
     private readonly IAppLogger _logger;
     private readonly NotificationService _notifications;
+    private readonly Action _panicShutdown;
     private readonly ContextMenuStrip _menu;
     private ToolStripMenuItem? _toggleItem;
     private ToolStripMenuItem? _profilesItem;
@@ -20,13 +21,15 @@ public sealed class TrayApplicationContext : ApplicationContext
         ProfileService profileService,
         ModeController modeController,
         IAppLogger logger,
-        NotificationService notifications)
+        NotificationService notifications,
+        Action panicShutdown)
     {
         _configService = configService;
         _profileService = profileService;
         _modeController = modeController;
         _logger = logger;
         _notifications = notifications;
+        _panicShutdown = panicShutdown;
 
         _menu = new ContextMenuStrip();
         _notifications.AttachMenu(_menu);
@@ -39,6 +42,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     }
 
     public event EventHandler? ReloadRequested;
+    public event EventHandler? OpenControlPanelRequested;
 
     private void BuildMenu()
     {
@@ -59,14 +63,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         var openConfig = new ToolStripMenuItem("Open Config", null, (_, _) => OpenConfig());
+        var openControlPanel = new ToolStripMenuItem("Open Control Panel", null, (_, _) => OpenControlPanelRequested?.Invoke(this, EventArgs.Empty));
         var reloadConfig = new ToolStripMenuItem("Reload Config", null, (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty));
+        var panicItem = new ToolStripMenuItem("Panic Stop", null, (_, _) => _panicShutdown());
         var exitItem = new ToolStripMenuItem("Exit", null, (_, _) => ExitThread());
 
         _menu.Items.Add(_toggleItem);
         _menu.Items.Add(_profilesItem);
         _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(openControlPanel);
         _menu.Items.Add(openConfig);
         _menu.Items.Add(reloadConfig);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(panicItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(exitItem);
 
@@ -77,7 +86,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (_toggleItem is not null)
         {
-            _toggleItem.Checked = _modeController.DeckModeEnabled;
+            var persistent = _modeController.IsPersistentDeckForSelectedDevice;
+            _toggleItem.Text = persistent ? "Toggle Overlay" : "Toggle Deck Mode";
+            _toggleItem.Checked = persistent ? _modeController.IsOverlayVisible : _modeController.DeckModeEnabled;
         }
 
         if (_profilesItem is not null)
@@ -88,7 +99,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             }
         }
 
-        _notifications.SetTooltip($"TrackDeck: {(_modeController.DeckModeEnabled ? "Deck" : "Normal")} / {_profileService.ActiveProfile.Name}");
+        var modeText = _modeController.IsPersistentDeckForSelectedDevice
+            ? "Deck (Selected Trackpad)"
+            : (_modeController.DeckModeEnabled ? "Deck" : "Normal");
+        _notifications.SetTooltip($"TrackDeck: {modeText} / {_profileService.ActiveProfile.Name}");
     }
 
     private void OpenConfig()
@@ -112,7 +126,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        _modeController.DisableDeckMode();
+        _modeController.Shutdown();
         _menu.Dispose();
         _notifications.Dispose();
         base.ExitThreadCore();

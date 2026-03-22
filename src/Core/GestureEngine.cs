@@ -11,6 +11,8 @@ public sealed class GestureEngine
 
     private TouchFrame? _pendingFrame;
 
+    public event EventHandler<ZoneInteractionEventArgs>? ZoneInteraction;
+
     public GestureEngine(ProfileService profileService, ActionEngine actionEngine, IAppLogger logger)
     {
         _profileService = profileService;
@@ -28,6 +30,8 @@ public sealed class GestureEngine
             frame.IsTouchDown,
             frame.IsTouchUp,
             frame.ContactCount,
+            frame.SourceDevicePath,
+            frame.TraceId,
             contacts = frame.Contacts.Select(c => new { c.ContactId, c.X, c.Y }).ToArray()
         }, level: "DEBUG");
 
@@ -70,11 +74,38 @@ public sealed class GestureEngine
             }
 
             _pendingFrame = frame;
+            PublishTouchSelection(frame.Contacts[0], frame);
             _logger.Event("gesture", "pending-captured", new
             {
                 frame.Timestamp,
                 x = frame.Contacts[0].X,
                 y = frame.Contacts[0].Y
+            }, level: "DEBUG");
+            return;
+        }
+
+        if (!frame.IsTouchUp && _pendingFrame is not null)
+        {
+            PublishTouchSelection(frame.Contacts[0], frame);
+            _logger.Event("gesture", "hover-updated", new
+            {
+                frame.Timestamp,
+                x = frame.Contacts[0].X,
+                y = frame.Contacts[0].Y,
+                frame.TraceId
+            }, level: "DEBUG");
+            return;
+        }
+
+        if (!frame.IsTouchDown && !frame.IsTouchUp)
+        {
+            PublishTouchSelection(frame.Contacts[0], frame);
+            _logger.Event("gesture", "hover-preview", new
+            {
+                frame.Timestamp,
+                x = frame.Contacts[0].X,
+                y = frame.Contacts[0].Y,
+                frame.TraceId
             }, level: "DEBUG");
             return;
         }
@@ -96,6 +127,7 @@ public sealed class GestureEngine
                     behavior.MoveTolerance
                 }, level: "DEBUG");
                 Trigger(start, "tap");
+                PublishClickSelection(start, frame);
             }
             else
             {
@@ -147,5 +179,35 @@ public sealed class GestureEngine
             grid.Cols
         });
         _actionEngine.ExecuteZone(zoneId);
+    }
+
+    private void PublishTouchSelection(TouchPointData point, TouchFrame frame)
+    {
+        var zoneId = ResolveZoneId(point.X, point.Y);
+        ZoneInteraction?.Invoke(this, new ZoneInteractionEventArgs
+        {
+            ZoneId = zoneId,
+            ContactId = point.ContactId,
+            Stage = ZoneInteractionStage.Touch,
+            X = point.X,
+            Y = point.Y,
+            TraceId = frame.TraceId,
+            SourceDevicePath = frame.SourceDevicePath
+        });
+    }
+
+    private void PublishClickSelection(TouchPointData point, TouchFrame frame)
+    {
+        var zoneId = ResolveZoneId(point.X, point.Y);
+        ZoneInteraction?.Invoke(this, new ZoneInteractionEventArgs
+        {
+            ZoneId = zoneId,
+            ContactId = point.ContactId,
+            Stage = ZoneInteractionStage.Click,
+            X = point.X,
+            Y = point.Y,
+            TraceId = frame.TraceId,
+            SourceDevicePath = frame.SourceDevicePath
+        });
     }
 }

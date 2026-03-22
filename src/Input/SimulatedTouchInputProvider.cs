@@ -81,19 +81,28 @@ public sealed class SimulatedTouchInputProvider : ITouchInputProvider
             IsTouchDown: true,
             IsTouchUp: false,
             ContactCount: 1,
-            Contacts: [new TouchPointData(1, x, y)]));
+            Contacts: [new TouchPointData(1, x, y)],
+            SourceDevicePath: "simulated://keyboard-shift",
+            TraceId: Guid.NewGuid().ToString("N")));
 
         FrameReceived?.Invoke(this, new TouchFrame(
             now.AddMilliseconds(40),
             IsTouchDown: false,
             IsTouchUp: true,
             ContactCount: 1,
-            Contacts: [new TouchPointData(1, x, y)]));
+            Contacts: [new TouchPointData(1, x, y)],
+            SourceDevicePath: "simulated://keyboard-shift",
+            TraceId: Guid.NewGuid().ToString("N")));
     }
 
     public void Dispose()
     {
         _timer.Dispose();
         _logger.Event("input.simulated", "disposed");
+    }
+
+    public IReadOnlyList<TouchInputDeviceInfo> GetDevices()
+    {
+        return [];
     }
 }

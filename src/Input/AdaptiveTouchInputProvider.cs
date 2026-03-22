@@ -100,6 +100,17 @@ public sealed class AdaptiveTouchInputProvider : ITouchInputProvider
         _simulatedProvider.Dispose();
     }
 
+    public IReadOnlyList<TouchInputDeviceInfo> GetDevices()
+    {
+        var devices = _rawProvider.GetDevices();
+        if (devices.Count > 0)
+        {
+            return devices;
+        }
+
+        return _simulatedProvider.GetDevices();
+    }
+
     private void Activate(ITouchInputProvider provider, string reason)
     {
         provider.Start();

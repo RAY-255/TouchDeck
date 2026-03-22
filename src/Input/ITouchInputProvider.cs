@@ -14,4 +14,6 @@ public interface ITouchInputProvider : IDisposable
     void Start();
 
     void Stop();
+
+    IReadOnlyList<TouchInputDeviceInfo> GetDevices();
 }

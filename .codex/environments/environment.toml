@@ -9,3 +9,8 @@ script = ""
 name = "Запустить"
 icon = "run"
 command = "Запусти программу"
+
+[[actions]]
+name = "RUN"
+icon = "run"
+command = "Start-Process 'C:\\Users\\i2off\\Documents\\TouchDeck\\bin\\Debug\\net8.0-windows\\TrackDeck.exe' '--open-control-panel' -PassThru | Select-Object Id, ProcessName"

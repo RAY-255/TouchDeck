@@ -7,4 +7,6 @@ public readonly record struct TouchFrame(
     bool IsTouchDown,
     bool IsTouchUp,
     int ContactCount,
-    IReadOnlyList<TouchPointData> Contacts);
+    IReadOnlyList<TouchPointData> Contacts,
+    string SourceDevicePath,
+    string TraceId);

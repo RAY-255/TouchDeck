@@ -16,7 +16,7 @@ public sealed class ConfigService
         }
     };
 
-    private readonly string _configPath;
+    private string _configPath;
     private readonly IAppLogger _logger;
 
     public ConfigService(string baseDirectory, IAppLogger logger)
@@ -26,6 +26,17 @@ public sealed class ConfigService
     }
 
     public string ConfigPath => _configPath;
+
+    public void SetConfigPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new InvalidOperationException("Config path cannot be empty.");
+        }
+
+        _configPath = Path.GetFullPath(path);
+        _logger.Event("config", "path-set", new { _configPath });
+    }
 
     public AppConfig LoadOrCreateDefault()
     {
@@ -59,6 +70,37 @@ public sealed class ConfigService
         return config;
     }
 
+    public AppConfig LoadFromPath(string path, bool setCurrentPath = true)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var json = File.ReadAllText(fullPath);
+        var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions)
+            ?? throw new InvalidOperationException("Config file is empty or invalid.");
+
+        Validate(config);
+        if (setCurrentPath)
+        {
+            _configPath = fullPath;
+        }
+
+        _logger.Event("config", "loaded-from-path", new { path = fullPath });
+        return config;
+    }
+
+    public void Save(AppConfig config, string? path = null)
+    {
+        Validate(config);
+        var resolvedPath = string.IsNullOrWhiteSpace(path) ? _configPath : Path.GetFullPath(path);
+        var json = JsonSerializer.Serialize(config, JsonOptions);
+        File.WriteAllText(resolvedPath, json);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            _configPath = resolvedPath;
+        }
+
+        _logger.Event("config", "saved", new { path = resolvedPath });
+    }
+
     public void Validate(AppConfig config)
     {
         if (config.Grid.Rows <= 0 || config.Grid.Cols <= 0)
@@ -80,6 +122,11 @@ public sealed class ConfigService
             config.Behavior.LogFilePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
         {
             throw new InvalidOperationException("Behavior.logFilePath contains invalid characters.");
+        }
+
+        if (config.Behavior.Highlight.TouchMs <= 0 || config.Behavior.Highlight.ClickMs <= 0)
+        {
+            throw new InvalidOperationException("Behavior.highlight durations must be positive.");
         }
 
         if (config.Profiles.Count == 0)
