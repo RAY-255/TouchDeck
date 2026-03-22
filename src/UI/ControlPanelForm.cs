@@ -240,9 +240,15 @@ public sealed class ControlPanelForm : Form
     {
         var split = new SplitContainer
         {
-            Dock = DockStyle.Fill, SplitterDistance = 200,
-            Panel1MinSize = 155, Panel2MinSize = 420,
+            Dock = DockStyle.Fill,
+            Panel1MinSize = 155, Panel2MinSize = 380,
             BackColor = CardColor, BorderStyle = BorderStyle.None
+        };
+        // SplitterDistance must be set after the control has a real width.
+        split.HandleCreated += (_, _) =>
+        {
+            if (split.Width > split.Panel1MinSize + split.Panel2MinSize)
+                split.SplitterDistance = 200;
         };
 
         // ── Left: profile list ─────────────────────────────────────────────
