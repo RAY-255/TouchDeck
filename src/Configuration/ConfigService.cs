@@ -48,6 +48,13 @@ public sealed class ConfigService
         return Load();
     }
 
+    public void Save(AppConfig config)
+    {
+        var json = JsonSerializer.Serialize(config, JsonOptions);
+        File.WriteAllText(_configPath, json);
+        _logger.Info($"Saved config to {_configPath}");
+    }
+
     public AppConfig Load()
     {
         var json = File.ReadAllText(_configPath);

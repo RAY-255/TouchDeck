@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "TrackDeck (Debug)",
+      "runtimeExecutable": "bin\\Debug\\net8.0-windows\\TrackDeck.exe",
+      "runtimeArgs": [],
+      "port": 0
+    },
+    {
+      "name": "TrackDeck (Release)",
+      "runtimeExecutable": "bin\\Release\\net8.0-windows\\TrackDeck.exe",
+      "runtimeArgs": [],
+      "port": 0
+    }
+  ]
+}

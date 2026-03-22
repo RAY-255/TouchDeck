@@ -78,14 +78,7 @@ internal static class Program
             config.Behavior.SwipeToSwitchProfile
         });
 
-        var context = new TrayApplicationContext(
-            configService,
-            profileService,
-            modeController,
-            logger,
-            notificationService);
-
-        context.ReloadRequested += (_, _) =>
+        void ReloadConfig()
         {
             try
             {
@@ -101,7 +94,6 @@ internal static class Program
                     logger.Warn("Config.behavior.logFilePath changed. Restart required to apply new path.");
                 }
 
-                // Update profile cycle hotkey
                 if (cycleHotkeyId.HasValue)
                 {
                     hotkeyService.Unregister(cycleHotkeyId.Value);
@@ -135,7 +127,17 @@ internal static class Program
                 logger.Error("Failed to reload config", ex);
                 notificationService.ShowError("TrackDeck", $"Config reload failed: {ex.Message}");
             }
-        };
+        }
+
+        var context = new TrayApplicationContext(
+            configService,
+            profileService,
+            modeController,
+            logger,
+            notificationService,
+            ReloadConfig);
+
+        context.ReloadRequested += (_, _) => ReloadConfig();
 
         // Start the deck immediately — it runs for the lifetime of the app.
         modeController.Start();

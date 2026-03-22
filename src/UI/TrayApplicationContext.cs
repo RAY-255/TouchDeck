@@ -11,15 +11,19 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ModeController _modeController;
     private readonly IAppLogger _logger;
     private readonly NotificationService _notifications;
+    private readonly Action _reloadConfig;
     private readonly ContextMenuStrip _menu;
+    private ControlPanelForm? _controlPanel;
 
     public TrayApplicationContext(
         ConfigService configService,
         ProfileService profileService,
         ModeController modeController,
         IAppLogger logger,
-        NotificationService notifications)
+        NotificationService notifications,
+        Action reloadConfig)
     {
+        _reloadConfig = reloadConfig;
         _configService = configService;
         _profileService = profileService;
         _modeController = modeController;
@@ -76,6 +80,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add(new ToolStripSeparator());
 
         // ── Config ────────────────────────────────────────────────────────────
+        _menu.Items.Add(new ToolStripMenuItem("Control Panel", null, (_, _) => OpenControlPanel()));
         _menu.Items.Add(new ToolStripMenuItem("Open Config", null, (_, _) => OpenConfig()));
         _menu.Items.Add(new ToolStripMenuItem("Reload Config", null,
             (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty)));
@@ -110,6 +115,20 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void UpdateTooltip()
     {
         _notifications.SetTooltip($"TrackDeck — {_profileService.ActiveProfile.Name}");
+    }
+
+    private void OpenControlPanel()
+    {
+        if (_controlPanel == null || _controlPanel.IsDisposed)
+        {
+            _controlPanel = new ControlPanelForm(_configService, _profileService, () =>
+            {
+                ReloadRequested?.Invoke(this, EventArgs.Empty);
+            });
+        }
+        _controlPanel.Show();
+        _controlPanel.BringToFront();
+        _controlPanel.Activate();
     }
 
     private void OpenConfig()
